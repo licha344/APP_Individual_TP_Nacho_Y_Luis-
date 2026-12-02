@@ -11,25 +11,28 @@ import com.example.lessiontpnl.domain.model.BleDiscoveredDevice
 import com.example.lessiontpnl.domain.model.ConnectionState
 import com.example.lessiontpnl.domain.model.ConnectorMode
 import com.example.lessiontpnl.domain.model.DataSource
+import com.example.lessiontpnl.domain.model.FatigueRiskThresholds
 import com.example.lessiontpnl.domain.model.FatigueSession
 import com.example.lessiontpnl.domain.model.FatigueSessionPlot
-import com.example.lessiontpnl.domain.model.FatigueRiskThresholds
 import com.example.lessiontpnl.domain.model.MeasurementRecord
 import com.example.lessiontpnl.domain.model.MetricType
 import com.example.lessiontpnl.domain.model.MetricValue
 import com.example.lessiontpnl.domain.model.TimeRangeFilter
-import com.example.lessiontpnl.util.BoxPlotCalculator
+import com.example.lessiontpnl.domain.processor.BoxPlotDataProcessor
+import com.example.lessiontpnl.domain.processor.DataProcessingPipeline
+import com.example.lessiontpnl.domain.processor.EmgNormalizationCalculator
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -47,7 +50,11 @@ data class MetricDisplayInfo(
     val sourceText: String,
     val timestampText: String,
     val isAvailable: Boolean,
-    val isError: Boolean
+    val isError: Boolean,
+    val rawCurrent: Int? = null,
+    val rawMin: Int? = null,
+    val rawMax: Int? = null,
+    val normalizedPercentText: String? = null
 )
 
 /**
@@ -72,8 +79,9 @@ data class MainUiState(
 )
 
 /**
- * ViewModel principal enfocado en recepción BLE de señal EMG real, gestión de sesiones
- * de grabación con valores mínimos/máximos y cálculo del gráfico de caja y bigotes.
+ * ViewModel principal desacoplado y modularizado.
+ * Reorganiza la arquitectura para separar recepción, validación, almacenamiento, procesamiento
+ * y visualización mediante Coroutines y StateFlow sin bloquear el hilo principal.
  */
 class MainViewModel(
     context: Context? = null,
@@ -82,6 +90,9 @@ class MainViewModel(
 ) : ViewModel() {
 
     private val appContext = context?.applicationContext
+    private val pipeline = DataProcessingPipeline(repository = repository)
+    private val boxPlotProcessor = BoxPlotDataProcessor()
+
     private val _connectorMode = MutableStateFlow(
         if (initialConnector is SimulatedDeviceConnector) ConnectorMode.SIMULATOR else ConnectorMode.ESP32_BLE
     )
@@ -100,7 +111,6 @@ class MainViewModel(
     private val _riskThresholds = MutableStateFlow(loadRiskThresholds())
     private val _riskAlerts = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val riskAlerts: SharedFlow<String> = _riskAlerts.asSharedFlow()
-    private val activeRiskParameters = mutableSetOf<String>()
 
     private val _activeSession = MutableStateFlow(newEmptySession())
     private var sessionStartedByUser = false
@@ -113,13 +123,29 @@ class MainViewModel(
 
     init {
         bindConnector(activeDeviceConnector)
+
+        viewModelScope.launch {
+            pipeline.riskAlerts.collect { alert ->
+                _riskAlerts.emit(alert)
+            }
+        }
+
+        viewModelScope.launch {
+            pipeline.activeSession.collect { session ->
+                if (session != null) {
+                    _activeSession.value = session
+                }
+            }
+        }
+
         viewModelScope.launch {
             repository.isInitialized.first { it }
             if (!sessionStartedByUser) {
-                _activeSession.value = repository.fatigueSessions.value
-                    .firstOrNull { it.isActive }
+                val initial = repository.fatigueSessions.value.firstOrNull { it.isActive }
                     ?: repository.fatigueSessions.value.firstOrNull()
                     ?: newEmptySession()
+                _activeSession.value = initial
+                pipeline.setActiveSession(initial)
             }
         }
     }
@@ -179,7 +205,7 @@ class MainViewModel(
             ?.putInt(KEY_ACTIVATION, thresholds.activationPercent ?: DISABLED_THRESHOLD)
             ?.putInt(KEY_EMG, thresholds.emgRaw ?: DISABLED_THRESHOLD)
             ?.apply()
-        activeRiskParameters.clear()
+        pipeline.clearRiskState()
         _sessionActionError.value = "Umbrales de riesgo guardados."
         return null
     }
@@ -217,18 +243,20 @@ class MainViewModel(
             isActive = true,
             source = source
         )
-        activeRiskParameters.clear()
+        pipeline.clearRiskState()
         sessionStartedByUser = true
         _activeSession.value = session
+        pipeline.setActiveSession(session)
         repository.saveFatigueSession(session)
     }
 
     fun stopRecordingSession() {
         val session = _activeSession.value
         if (!session.isActive) return
-        activeRiskParameters.clear()
+        pipeline.clearRiskState()
         val completed = session.copy(endTime = System.currentTimeMillis(), isActive = false)
         _activeSession.value = completed
+        pipeline.setActiveSession(completed)
         if (completed.sampleCount == 0) {
             repository.removeFatigueSession(completed.sessionId)
             _sessionActionError.value = "La sesión no contiene mediciones de fatiga y no se guardó."
@@ -239,7 +267,7 @@ class MainViewModel(
 
     fun resetSession() {
         val previous = _activeSession.value
-        activeRiskParameters.clear()
+        pipeline.clearRiskState()
         if (previous.sampleCount > 0) {
             repository.saveFatigueSession(previous.copy(endTime = System.currentTimeMillis(), isActive = false))
         } else if (previous.isActive) {
@@ -251,6 +279,7 @@ class MainViewModel(
             source = source.takeIf { previous.isActive && _uiState.value.connectionState is ConnectionState.Connected }
         )
         _activeSession.value = next
+        pipeline.setActiveSession(next)
         sessionStartedByUser = true
         if (next.isActive) repository.saveFatigueSession(next)
         _sessionActionError.value = null
@@ -264,10 +293,12 @@ class MainViewModel(
 
     fun selectChartMetric(metricType: MetricType) {
         _selectedChartMetric.value = metricType
+        _uiState.value = _uiState.value.copy(selectedChartMetric = metricType)
     }
 
     fun selectTimeRange(timeRangeFilter: TimeRangeFilter) {
         _selectedTimeRange.value = timeRangeFilter
+        _uiState.value = _uiState.value.copy(selectedTimeRange = timeRangeFilter)
     }
 
     fun showTechnicalDialog(show: Boolean) {
@@ -276,7 +307,10 @@ class MainViewModel(
 
     fun clearHistory() {
         repository.clearHistory()
-        _activeSession.value = newEmptySession()
+        boxPlotProcessor.invalidateCache()
+        val next = newEmptySession()
+        _activeSession.value = next
+        pipeline.setActiveSession(next)
         sessionStartedByUser = true
         _sessionActionError.value = null
     }
@@ -291,14 +325,17 @@ class MainViewModel(
             MutableStateFlow(emptyList())
         }
 
-        // 1. Escuchar mediciones emitidas
+        // 1. Recepción y encolado secuencial en el pipeline asíncrono
         val job1 = viewModelScope.launch {
             connector.measurementFlow.collect { record ->
-                processRecordForSession(record)?.let(repository::addRecord)
+                pipeline.submitRecord(record)
+                if (record.value is MetricValue.MuscleFatigueEmg) {
+                    pipeline.evaluateRiskThresholds(record.value, _riskThresholds.value)
+                }
             }
         }
 
-        // 2. Combinar estado reactivo de la interfaz
+        // 2. Combinación reactiva y actualización de UI
         val job2 = viewModelScope.launch {
             val historyDataFlow = combine(
                 repository.allRecords,
@@ -343,18 +380,9 @@ class MainViewModel(
                 val (chartMetric, timeRange) = pairChart
                 val (allRecords, historyError, sessions, actionError) = historyData
                 val (showTech, showScanner, scannedDevs, session, thresholds) = dialogAndSession
+
                 val filteredChartRecords = filterRecordsForChart(allRecords, chartMetric, timeRange)
-                val plots = sessions.mapNotNull { savedSession ->
-                    val data = BoxPlotCalculator.calculate(savedSession.samples.map(Int::toDouble), "%")
-                    data?.let {
-                        FatigueSessionPlot(
-                            sessionId = savedSession.sessionId,
-                            startTime = savedSession.startTime,
-                            source = savedSession.source,
-                            data = it
-                        )
-                    }
-                }
+                val plots = boxPlotProcessor.processSessions(sessions)
 
                 MainUiState(
                     connectorMode = mode,
@@ -395,48 +423,6 @@ class MainViewModel(
         val sessions: List<FatigueSession>,
         val actionError: String?
     )
-
-    private fun processRecordForSession(record: MeasurementRecord): MeasurementRecord? {
-        if (record.metricType != MetricType.MUSCLE_FATIGUE) return record
-        val value = record.value as? MetricValue.MuscleFatigueEmg ?: return record
-        if (value.activationPercent !in 0..100 || value.emgRaw < 0) return null
-        val session = _activeSession.value
-        if (!session.isActive || session.source != record.source) return record
-
-        val thresholds = _riskThresholds.value
-        val exceededKeys = buildSet {
-            if (thresholds.activationPercent?.let { value.activationPercent > it } == true) add("fatiga")
-            if (thresholds.emgRaw?.let { value.emgRaw > it } == true) add("EMG")
-        }
-        val newlyExceeded = exceededKeys - activeRiskParameters
-        activeRiskParameters.clear()
-        activeRiskParameters.addAll(exceededKeys)
-        if (newlyExceeded.isNotEmpty()) {
-            val newDescriptions = thresholds.exceededParameters(
-                value.activationPercent,
-                value.emgRaw
-            ).filter { description ->
-                (description.startsWith("fatiga:") && "fatiga" in newlyExceeded) ||
-                    (description.startsWith("señal EMG:") && "EMG" in newlyExceeded)
-            }
-            _riskAlerts.tryEmit(
-                "Riesgo detectado: ${newDescriptions.joinToString(", ")}."
-            )
-        }
-
-        val taggedRecord = record.copy(sessionId = session.sessionId)
-        val samples = session.samples + value.activationPercent
-        val updated = session.copy(
-            currentPercent = value.activationPercent,
-            minPercent = samples.minOrNull(),
-            maxPercent = samples.maxOrNull(),
-            sampleCount = samples.size,
-            samples = samples
-        )
-        _activeSession.value = updated
-        repository.saveFatigueSession(updated)
-        return taggedRecord
-    }
 
     private fun newEmptySession(
         isActive: Boolean = false,
@@ -531,17 +517,30 @@ class MainViewModel(
         }
 
         return when (val v = record.value) {
-            is MetricValue.MuscleFatigueEmg -> MetricDisplayInfo(
-                type = metricType,
-                valueText = "${v.activationPercent} %",
-                unitText = metricType.unit,
-                statusText = "EMG: ${v.emgRaw}",
-                descriptionText = metricType.description,
-                sourceText = record.source.label,
-                timestampText = timeFormat.format(Date(record.timestamp)),
-                isAvailable = true,
-                isError = false
-            )
+            is MetricValue.MuscleFatigueEmg -> {
+                val normCalc = EmgNormalizationCalculator.calculateNormalizedPercent(
+                    rawCurrent = v.emgRaw,
+                    rawMin = v.rawMin,
+                    rawMax = v.rawMax
+                )
+                val formattedPercent = normCalc?.formattedPercent ?: "${v.activationPercent} %"
+
+                MetricDisplayInfo(
+                    type = metricType,
+                    valueText = formattedPercent,
+                    unitText = metricType.unit,
+                    statusText = "RAW: ${v.emgRaw}",
+                    descriptionText = metricType.description,
+                    sourceText = record.source.label,
+                    timestampText = timeFormat.format(Date(record.timestamp)),
+                    isAvailable = true,
+                    isError = false,
+                    rawCurrent = v.emgRaw,
+                    rawMin = v.rawMin,
+                    rawMax = v.rawMax,
+                    normalizedPercentText = formattedPercent
+                )
+            }
             is MetricValue.EmgRawValue -> MetricDisplayInfo(
                 type = metricType,
                 valueText = "${v.rawValue}",

@@ -4,6 +4,7 @@ import com.example.lessiontpnl.domain.model.DataSource
 import com.example.lessiontpnl.domain.model.MeasurementRecord
 import com.example.lessiontpnl.domain.model.MetricType
 import com.example.lessiontpnl.domain.model.MetricValue
+import kotlin.math.round
 
 /**
  * Analizador y reensamblador defensivo de notificaciones BLE para la placa ESP32 (ESP32 LESSION).
@@ -69,7 +70,7 @@ class BlePayloadParser {
 
             // Mapeo lineal del ADC 12 bits (0..4095) a porcentaje de activación (0..100 %)
             val activationPercent = ((adcValue.toDouble() / 4095.0) * 100.0).toInt().coerceIn(0, 100)
-            val peakMv = Math.round(((adcValue.toDouble() / 4095.0) * 3300.0) * 10.0) / 10.0
+            val peakMv = round(((adcValue.toDouble() / 4095.0) * 3300.0) * 10.0) / 10.0
 
             // 1. Métrica: Activación Muscular (%)
             records.add(

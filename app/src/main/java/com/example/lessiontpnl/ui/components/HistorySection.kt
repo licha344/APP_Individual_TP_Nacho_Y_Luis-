@@ -1,6 +1,7 @@
 package com.example.lessiontpnl.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -24,7 +26,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,24 +35,50 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.lessiontpnl.domain.model.FatigueSession
 import com.example.lessiontpnl.domain.model.MeasurementRecord
 import com.example.lessiontpnl.domain.model.MetricValue
 import com.example.lessiontpnl.util.CsvExporter
 import java.util.Locale
 
+/**
+ * Sección de Historial e Historias Guardadas.
+ * Permite filtrar por una historia/sesión individual, descargar únicamente esa historia ("Exportar esta sesión")
+ * o exportar el historial completo con el botón "Exportar todo".
+ */
 @Composable
 fun HistorySection(
     records: List<MeasurementRecord>,
-    onExportCsv: () -> Unit,
+    sessions: List<FatigueSession>,
+    onExportAllCsv: () -> Unit,
+    onExportSessionCsv: (FatigueSession) -> Unit,
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var selectedSessionId by remember { mutableStateOf<String?>(null) }
+
+    val filteredRecords = remember(records, selectedSessionId) {
+        if (selectedSessionId == null) {
+            records
+        } else {
+            records.filter { it.sessionId == selectedSessionId }
+        }
+    }
+
+    val selectedSession = remember(sessions, selectedSessionId) {
+        sessions.firstOrNull { it.sessionId == selectedSessionId }
+    }
+
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -67,50 +96,50 @@ fun HistorySection(
                 val compact = maxWidth < 560.dp
                 val title: @Composable () -> Unit = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.History,
-                        contentDescription = "Historial",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Historial Registrado",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = "Historial",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Historial e Historias Guardadas",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
 
                 val actions: @Composable () -> Unit = {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Button(
-                        onClick = onExportCsv,
-                        enabled = records.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = "Exportar CSV",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(text = "Exportar CSV", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    if (records.isNotEmpty()) {
-                        IconButton(onClick = onClearHistory) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Borrar Historial",
-                                tint = MaterialTheme.colorScheme.error
+                        Button(
+                            onClick = onExportAllCsv,
+                            enabled = records.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Exportar todo",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(text = "Exportar todo", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        if (records.isNotEmpty()) {
+                            IconButton(onClick = onClearHistory) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Borrar Historial",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
                     }
-                }
                 }
 
                 if (compact) {
@@ -134,22 +163,120 @@ fun HistorySection(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            // Selector de Historias / Sesiones Guardadas
+            if (sessions.isNotEmpty()) {
+                Text(
+                    text = "Seleccionar Historia / Sesión:",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = (selectedSessionId == null),
+                        onClick = { selectedSessionId = null },
+                        label = { Text("Todas (${records.size})", fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    )
+
+                    sessions.forEachIndexed { idx, session ->
+                        val label = "Historia ${idx + 1} (${session.sampleCount} m)"
+                        FilterChip(
+                            selected = (session.sessionId == selectedSessionId),
+                            onClick = { selectedSessionId = session.sessionId },
+                            label = { Text(label, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        )
+                    }
+                }
+
+                // Tarjeta de Detalle de Historia Seleccionada con opción de "Exportar esta sesión"
+                if (selectedSession != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Historia: ${CsvExporter.formatFullDate(selectedSession.startTime)}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Muestras: ${selectedSession.sampleCount} | Fatiga Mín: ${selectedSession.minPercent ?: 0}% | Máx: ${selectedSession.maxPercent ?: 0}%",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = { onExportSessionCsv(selectedSession) },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Exportar esta sesión",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
             // Estado Vacío o Lista de Entradas
-            if (records.isEmpty()) {
+            if (filteredRecords.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(120.dp)
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.padding(16.dp)
                     ) {
                         Text(
-                            text = "No hay mediciones guardadas en el historial persistente.\nInicie la simulación o conecte el ESP32 para registrar datos automáticamente.",
+                            text = if (records.isEmpty())
+                                "No hay mediciones guardadas en el historial persistente.\nConecte el ESP32 para registrar datos automáticamente."
+                            else
+                                "No hay registros guardados para la historia seleccionada.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -158,7 +285,7 @@ fun HistorySection(
                 }
             } else {
                 Text(
-                    text = "Mostrando ${records.size} entradas (ordenadas desde la más reciente):",
+                    text = "Mostrando ${filteredRecords.size} entradas (de la más reciente a la más antigua):",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp)
@@ -172,7 +299,7 @@ fun HistorySection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(
-                        items = records,
+                        items = filteredRecords,
                         key = { it.id }
                     ) { record ->
                         HistoryItemCard(record = record)

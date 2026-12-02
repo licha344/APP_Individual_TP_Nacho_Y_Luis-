@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.round
 import kotlin.random.Random
 
 /**
@@ -78,7 +79,7 @@ class SimulatedDeviceConnector(
 
                 // 2. Temperatura Corporal simulada (oscilación de 36.3°C a 37.4°C)
                 val baseTemp = 36.4 + (stepCount % 10) * 0.1 + Random.nextDouble(-0.05, 0.05)
-                val formattedTemp = (Math.round(baseTemp * 10.0) / 10.0).coerceIn(35.5, 40.0)
+                val formattedTemp = (round(baseTemp * 10.0) / 10.0).coerceIn(35.5, 40.0)
                 emitRecord(
                     MetricType.BODY_TEMPERATURE,
                     MetricValue.BodyTemperature(formattedTemp)

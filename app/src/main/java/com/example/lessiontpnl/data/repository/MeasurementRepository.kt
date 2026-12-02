@@ -1,31 +1,34 @@
 package com.example.lessiontpnl.data.repository
 
 import android.content.Context
+import android.util.AtomicFile
 import com.example.lessiontpnl.domain.model.DataSource
 import com.example.lessiontpnl.domain.model.FatigueSession
 import com.example.lessiontpnl.domain.model.MeasurementRecord
 import com.example.lessiontpnl.domain.model.MetricType
 import com.example.lessiontpnl.domain.model.MetricValue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 
 /**
  * Repositorio central de almacenamiento de mediciones con persistencia física en almacenamiento interno.
- * Garantiza que las mediciones permanezcan guardadas aunque la aplicación se cierre o reinicie.
- * Mantiene las mediciones ordenadas desde la más reciente hasta la más antigua.
+ * Optimizado para alta frecuencia (50 Hz) utilizando escrituras temporizadas (debounced) en hilos secundarios (Dispatchers.IO),
+ * manteniendo las mediciones en memoria instantáneamente sincronizadas mediante StateFlow.
  */
 class MeasurementRepository(
     private val context: Context? = null,
@@ -38,6 +41,7 @@ class MeasurementRepository(
     private val initialization = CompletableDeferred<Unit>()
     private val persistenceMutex = Mutex()
     private var clearRequested = false
+    private var pendingSaveJob: Job? = null
 
     private val _allRecords = MutableStateFlow<List<MeasurementRecord>>(emptyList())
     val allRecords: StateFlow<List<MeasurementRecord>> = _allRecords.asStateFlow()
@@ -70,7 +74,7 @@ class MeasurementRepository(
             internalList.add(record)
             publishRecords()
         }
-        persistCurrentRecords()
+        scheduleDiskSave()
     }
 
     fun saveFatigueSession(session: FatigueSession) {
@@ -78,14 +82,18 @@ class MeasurementRepository(
             val updated = _fatigueSessions.value.filterNot { it.sessionId == session.sessionId } + session
             _fatigueSessions.value = updated.sortedByDescending { it.startTime }
         }
-        persistCurrentRecords()
+        if (!session.isActive) {
+            flushToDiskNow()
+        } else {
+            scheduleDiskSave()
+        }
     }
 
     fun removeFatigueSession(sessionId: String) {
         synchronized(recordsLock) {
             _fatigueSessions.value = _fatigueSessions.value.filterNot { it.sessionId == sessionId }
         }
-        persistCurrentRecords()
+        flushToDiskNow()
     }
 
     fun clearHistory() {
@@ -95,7 +103,7 @@ class MeasurementRepository(
             _fatigueSessions.value = emptyList()
             publishRecords()
         }
-        persistCurrentRecords()
+        flushToDiskNow()
     }
 
     private fun publishRecords() {
@@ -111,19 +119,37 @@ class MeasurementRepository(
         _latestRecordsByMetric.value = latestMap
     }
 
-    private fun persistCurrentRecords() {
+    private fun scheduleDiskSave() {
         _storageError.value = null
-        scope.launch {
-            initialization.await()
-            persistenceMutex.withLock {
-                try {
-                    val (records, sessions) = synchronized(recordsLock) {
-                        internalList.sortedByDescending { it.timestamp } to _fatigueSessions.value
-                    }
-                    saveToDisk(records, sessions)
-                } catch (e: Exception) {
-                    _storageError.value = "No se pudo guardar el historial: ${e.localizedMessage ?: "error de almacenamiento"}"
+        synchronized(recordsLock) {
+            if (pendingSaveJob?.isActive == true) return
+            pendingSaveJob = scope.launch(Dispatchers.IO) {
+                delay(2000L) // Debounce de 2 segundos para escrituras masivas
+                executeSaveToDisk()
+            }
+        }
+    }
+
+    fun flushToDiskNow() {
+        scope.launch(Dispatchers.IO) {
+            synchronized(recordsLock) {
+                pendingSaveJob?.cancel()
+                pendingSaveJob = null
+            }
+            executeSaveToDisk()
+        }
+    }
+
+    private suspend fun executeSaveToDisk() {
+        initialization.await()
+        persistenceMutex.withLock {
+            try {
+                val (records, sessions) = synchronized(recordsLock) {
+                    internalList.sortedByDescending { it.timestamp } to _fatigueSessions.value
                 }
+                saveToDisk(records, sessions)
+            } catch (e: Exception) {
+                _storageError.value = "No se pudo guardar el historial: ${e.localizedMessage ?: "error de almacenamiento"}"
             }
         }
     }
@@ -194,7 +220,7 @@ class MeasurementRepository(
             .put("records", recordsArray)
             .put("sessions", sessionsArray)
         val atomicFile = AtomicFile(file)
-        var outputStream: java.io.FileOutputStream? = null
+        var outputStream: FileOutputStream? = null
         try {
             outputStream = atomicFile.startWrite()
             outputStream.write(root.toString().toByteArray(Charsets.UTF_8))
@@ -231,6 +257,9 @@ class MeasurementRepository(
                 obj.put("valueType", "MuscleFatigueEmg")
                 obj.put("val1", v.emgRaw)
                 obj.put("val2", v.activationPercent)
+                v.rawMin?.let { obj.put("rawMin", it) }
+                v.rawMax?.let { obj.put("rawMax", it) }
+                v.normalizedPercentDouble?.let { obj.put("normPercent", it) }
             }
             is MetricValue.EmgRawValue -> {
                 obj.put("valueType", "EmgRawValue")
@@ -267,7 +296,13 @@ class MeasurementRepository(
                 "HeartRate" -> MetricValue.HeartRate(obj.getInt("val1"))
                 "BodyTemperature" -> MetricValue.BodyTemperature(obj.getDouble("valDouble"))
                 "BloodPressure" -> MetricValue.BloodPressure(obj.getInt("val1"), obj.getInt("val2"))
-                "MuscleFatigueEmg" -> MetricValue.MuscleFatigueEmg(obj.getInt("val1"), obj.getInt("val2"))
+                "MuscleFatigueEmg" -> MetricValue.MuscleFatigueEmg(
+                    emgRaw = obj.getInt("val1"),
+                    activationPercent = obj.getInt("val2"),
+                    rawMin = obj.optInt("rawMin").takeUnless { obj.isNull("rawMin") },
+                    rawMax = obj.optInt("rawMax").takeUnless { obj.isNull("rawMax") },
+                    normalizedPercentDouble = obj.optDouble("normPercent").takeUnless { obj.isNull("normPercent") }
+                )
                 "EmgRawValue" -> MetricValue.EmgRawValue(obj.getInt("val1"))
                 "EmgPeakValue" -> MetricValue.EmgPeakValue(obj.getDouble("valDouble"))
                 "MuscleFatigueUnavailable" -> MetricValue.MuscleFatigueUnavailable(obj.optString("valStr", ""))
@@ -283,7 +318,7 @@ class MeasurementRepository(
                 source = source,
                 sessionId = obj.optString("sessionId").takeIf { it.isNotBlank() }
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }

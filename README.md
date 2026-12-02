@@ -1,6 +1,6 @@
 # LessionTPNL
 
-**Versión: 0.2.4**
+**Versión: 0.2.5**
 
 Aplicación Android para monitorear la activación muscular mediante un sensor EMG conectado a una placa ESP32 por Bluetooth Low Energy (BLE). También incluye un simulador para probar la aplicación sin hardware.
 

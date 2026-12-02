@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.lessiontpnl.R
 import com.example.lessiontpnl.domain.model.ConnectionState
+import com.example.lessiontpnl.domain.model.FatigueSession
+import com.example.lessiontpnl.domain.model.MeasurementRecord
 import com.example.lessiontpnl.domain.model.MetricType
 import com.example.lessiontpnl.ui.components.BleDeviceScannerDialog
 import com.example.lessiontpnl.ui.components.BoxPlotChart
@@ -76,6 +78,9 @@ fun MainScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var pendingRiskMessage by remember { mutableStateOf<String?>(null) }
+    var pendingCsvExport by remember {
+        mutableStateOf<Pair<List<MeasurementRecord>, List<FatigueSession>>?>(null)
+    }
 
     val riskPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -120,8 +125,9 @@ fun MainScreen(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null) {
-            val recordsToExport = uiState.historyRecords
-            val sessionsToExport = viewModel.repository.fatigueSessions.value
+            val (recordsToExport, sessionsToExport) = pendingCsvExport
+                ?: (uiState.historyRecords to viewModel.repository.fatigueSessions.value)
+            pendingCsvExport = null
             coroutineScope.launch {
                 try {
                     withContext(Dispatchers.IO) {
@@ -183,7 +189,7 @@ fun MainScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                     titleContentColor = MaterialTheme.colorScheme.primary
                 )
@@ -291,7 +297,17 @@ fun MainScreen(
             item {
                 HistorySection(
                     records = uiState.historyRecords,
-                    onExportCsv = { exportLauncher.launch("historial_mediciones.csv") },
+                    sessions = viewModel.repository.fatigueSessions.value,
+                    onExportAllCsv = {
+                        pendingCsvExport =
+                            uiState.historyRecords to viewModel.repository.fatigueSessions.value
+                        exportLauncher.launch("historial_mediciones.csv")
+                    },
+                    onExportSessionCsv = { session ->
+                        pendingCsvExport = uiState.historyRecords
+                            .filter { it.sessionId == session.sessionId } to listOf(session)
+                        exportLauncher.launch("sesion_${session.sessionId}.csv")
+                    },
                     onClearHistory = { viewModel.clearHistory() }
                 )
             }

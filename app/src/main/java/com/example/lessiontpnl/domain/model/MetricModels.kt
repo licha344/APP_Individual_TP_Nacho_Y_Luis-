@@ -67,6 +67,9 @@ sealed class MetricValue {
     data class MuscleFatigueEmg(
         val emgRaw: Int,
         val activationPercent: Int,
+        val rawMin: Int? = null,
+        val rawMax: Int? = null,
+        val normalizedPercentDouble: Double? = null,
         val isDemoData: Boolean = false
     ) : MetricValue()
     data class EmgRawValue(val rawValue: Int) : MetricValue()

@@ -220,7 +220,7 @@ class BleDeviceConnector(
         override fun onScanResult(callbackType: Int, result: ScanResult?) {
             val device = result?.device ?: return
             val rawName = result.scanRecord?.deviceName ?: device.name
-            val displayName = if (rawName.isNull_or_blank()) "Dispositivo Desconocido" else rawName
+            val displayName = if (rawName.isNullOrBlank()) "Dispositivo Desconocido" else rawName
             val address = device.address ?: return
             val rssi = result.rssi
 
@@ -238,10 +238,6 @@ class BleDeviceConnector(
             isScanning = false
             _connectionState.value = ConnectionState.Error("Fallo de escaneo BLE ($errorCode)")
         }
-    }
-
-    private fun String?.isNull_or_blank(): Boolean {
-        return this == null || this.trim().isEmpty()
     }
 
     @SuppressLint("MissingPermission")
